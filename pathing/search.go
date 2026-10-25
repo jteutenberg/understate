@@ -102,10 +102,17 @@ func (search *Search) ShortestPath(start *core.Atomic, end *core.Atomic, connect
 			return current.traceBack()
 		}
 		visited.Add(current.atomic.Index)
-		query := connectTemplate.Clone().(*core.Predicate)
+		cloned, err := connectTemplate.Clone()
+		if err != nil {
+			return nil
+		}
+		query := cloned.(*core.Predicate)
 		query.VarRefs[0].Ref = current.atomic
 		adjacent := search.answerer.Answer(query, nil, ctx, history)
 		for adjacent := range adjacent {
+			if ctx.Err() != nil {
+				return nil
+			}
 			adjAtomic := adjacent.GetArgument(1).(*core.Atomic)
 			if adjacent == core.Terminate || visited.Contains(adjAtomic.Index) {
 				continue
@@ -124,6 +131,9 @@ func (search *Search) ShortestPath(start *core.Atomic, end *core.Atomic, connect
 				cost:   current.cost + cost,
 				prev:   current,
 			})
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 	}
 	return nil

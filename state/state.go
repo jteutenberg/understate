@@ -89,7 +89,12 @@ func (s *simpleState) Answer(p *core.Predicate, frame *core.Frame, ctx core.Quer
 			if arg.Ref == nil {
 				// if this has a variable argument, generate all valid atomics for this type
 				for ok, aIndex := pType.Atomics.GetFirstValue(); ok; ok, aIndex = pType.Atomics.GetNextValue(aIndex) {
-					np := p.Clone().(*core.Predicate)
+					cloned, err := p.Clone()
+					if err != nil {
+						ctx.Fail(err)
+						goto done
+					}
+					np := cloned.(*core.Predicate)
 					np.VarRefs[0].Ref = s.atomicsByIndex[aIndex]
 					answers <- np
 					select {

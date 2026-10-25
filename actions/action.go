@@ -49,29 +49,37 @@ func NewAction(signature *core.Predicate, preconditions []*core.Predicate, effec
 }
 
 // Applicable when all preconditions are met according to the given answerer
-func (a *Action) IsApplicable(ans core.Answerer) bool {
+func (a *Action) IsApplicable(ans core.Answerer) (bool, error) {
 	// test the conjunction of all preconditions
 	if len(a.allPreconditions) > 0 {
-		answers := core.AnswerConjunction(ans, a.allPreconditions, a.frame, core.NewQueryContext(), core.NewSearchHistory())
+		ctx := core.NewQueryContext()
+		answers := core.AnswerConjunction(ans, a.allPreconditions, a.frame, ctx, core.NewSearchHistory())
 		answer := <-answers
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if answer == nil {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // Return ground versions of this action that are applicable to the given answerer
-func (a *Action) GetApplicableActions(ans core.Answerer) <-chan *Action {
+func (a *Action) GetApplicableActions(ans core.Answerer, ctx core.QueryContext) <-chan *Action {
 	output := make(chan *Action)
 	go func() {
 		defer close(output)
-		answers := core.AnswerConjunction(ans, a.allPreconditions, a.frame, core.NewQueryContext(), core.NewSearchHistory())
+		answers := core.AnswerConjunction(ans, a.allPreconditions, a.frame, ctx, core.NewSearchHistory())
 		for answer := range answers {
 			if answer == nil {
 				continue
 			}
-			groundAction := a.Clone()
+			groundAction, err := a.Clone()
+			if err != nil {
+				ctx.Fail(err)
+				return
+			}
 			// unify all preconditions
 			for i, precond := range groundAction.allPreconditions {
 				precond.Unify(answer[i])
@@ -96,9 +104,15 @@ func (a *Action) ApplyTo(s state.State) {
 	}
 }
 
-func (a *Action) Clone() *Action {
-	frame := a.frame.Clone()
-	signature := a.Signature.CloneInFrame(frame)
+func (a *Action) Clone() (*Action, error) {
+	frame, err := a.frame.Clone()
+	if err != nil {
+		return nil, err
+	}
+	signature, err := a.Signature.CloneInFrame(frame)
+	if err != nil {
+		return nil, err
+	}
 	act := Action{
 		Signature:             signature,
 		allPreconditions:      make([]*core.Predicate, len(a.allPreconditions)),
@@ -109,19 +123,39 @@ func (a *Action) Clone() *Action {
 		frame:                 frame,
 	}
 	for i, precond := range a.PositivePreconditions {
-		act.PositivePreconditions[i] = precond.CloneInFrame(frame)
+		cloned, err := precond.CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		act.PositivePreconditions[i] = cloned
 		act.allPreconditions[i] = act.PositivePreconditions[i]
 	}
 	for i, precond := range a.NegativePreconditions {
-		act.NegativePreconditions[i] = precond.CloneInFrame(frame)
+		cloned, err := precond.CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		act.NegativePreconditions[i] = cloned
 		allIndex := i + len(a.PositivePreconditions)
-		act.allPreconditions[allIndex] = a.allPreconditions[allIndex].CloneInFrame(frame)
+		clonedAll, err := a.allPreconditions[allIndex].CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		act.allPreconditions[allIndex] = clonedAll
 	}
 	for i, effect := range a.AddEffects {
-		act.AddEffects[i] = effect.CloneInFrame(frame)
+		cloned, err := effect.CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		act.AddEffects[i] = cloned
 	}
 	for i, effect := range a.DeleteEffects {
-		act.DeleteEffects[i] = effect.CloneInFrame(frame)
+		cloned, err := effect.CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		act.DeleteEffects[i] = cloned
 	}
-	return &act
+	return &act, nil
 }

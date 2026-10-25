@@ -39,27 +39,42 @@ func NewRuleMachine(subAnswerer core.Answerer, state state.State) *RuleMachine {
 // variable references being modified so that they are shared based on
 // their labels
 // the frame passed in should have been used to create all LHS and RHS predicates
-func NewRule(lhs *core.Predicate, rhs []*core.Predicate, frame *core.Frame) *Rule {
+func NewRule(lhs *core.Predicate, rhs []*core.Predicate, frame *core.Frame) (*Rule, error) {
+	clonedLHS, err := lhs.CloneInFrame(frame)
+	if err != nil {
+		return nil, err
+	}
 	return &Rule{
-		lhs:   lhs.CloneInFrame(frame),
+		lhs:   clonedLHS,
 		rhs:   rhs,
 		frame: frame,
-	}
+	}, nil
 }
 
-func (r *Rule) Clone() *Rule {
+func (r *Rule) Clone() (*Rule, error) {
 	// new share variables map
-	frame := r.frame.Clone()
+	frame, err := r.frame.Clone()
+	if err != nil {
+		return nil, err
+	}
 	newRHS := make([]*core.Predicate, len(r.rhs))
 	for i, rhsPred := range r.rhs {
-		newRHS[i] = rhsPred.CloneInFrame(frame)
+		cloned, err := rhsPred.CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		newRHS[i] = cloned
+	}
+	clonedLHS, err := r.lhs.CloneInFrame(frame)
+	if err != nil {
+		return nil, err
 	}
 	rule := &Rule{
-		lhs:   r.lhs.CloneInFrame(frame),
+		lhs:   clonedLHS,
 		rhs:   newRHS,
 		frame: frame,
 	}
-	return rule
+	return rule, nil
 }
 
 func (r *Rule) avoidDuplicates(p *core.Predicate) {
@@ -95,9 +110,13 @@ func (rm *RuleMachine) Answer(p *core.Predicate, frame *core.Frame, ctx core.Que
 			// Note: conflicts between frame (from predicate) with rules frame
 			// are sorted below with unified.avoidDuplicates()
 			if rule.lhs.CanUnify(p) {
-				unified := rule.Clone()
+				unified, err := rule.Clone()
+				if err != nil {
+					ctx.Fail(err)
+					break loopRules
+				}
 				unified.avoidDuplicates(p)
-				err := unified.lhs.Unify(p)
+				err = unified.lhs.Unify(p)
 				if err != nil {
 					fmt.Printf("error unifying rule %v with %v: %v", rule.lhs, p, err)
 					continue
@@ -152,7 +171,11 @@ func (rm *RuleMachine) checkAnswers(rule *Rule, answers chan<- *core.Predicate, 
 		if !ruleStack[len(stack)-1].rhs[len(stack)-1].CanUnify(ans) {
 			continue
 		}
-		nextRule := ruleStack[len(stack)-1].Clone()
+		nextRule, err := ruleStack[len(stack)-1].Clone()
+		if err != nil {
+			ctx.Fail(err)
+			return
+		}
 		nextRule.rhs[len(stack)-1].Unify(ans)
 
 		if len(stack) == len(rule.rhs) {

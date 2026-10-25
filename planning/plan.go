@@ -6,10 +6,29 @@ import (
 	"github.com/jteutenberg/understate/state"
 )
 
+type OpenGoal struct {
+	predicate *core.Predicate
+	negative  bool
+}
+
+type OpenPredicate struct {
+	predicate         *core.Predicate
+	negative          bool
+	step              *Step
+	preconditionIndex int
+}
+
+type ThreatenedLink struct {
+	causalLink  *CausalLink
+	threatStep  *Step
+	threatIndex int
+}
+
 type PartialPlan struct {
 	initialState  *state.State
 	positiveGoals []*core.Predicate
 	negativeGoals []*core.Predicate
+	frame         *core.Frame
 
 	// the plan tracks steps (disjunctions of actions) and causal links between them
 	steps       []*Step
@@ -19,6 +38,7 @@ type PartialPlan struct {
 	// any causal link that is threatened by another predicate
 	// any disjunctive set of actions that has at least one unshared precondition with
 	//  no causal link fulfilling it
+	openWork []interface{}
 
 	// it also has a list of open work, but also completed work giving the decisions made
 	// completed work will had an "undo" option. Depending on what was done it could be
@@ -34,15 +54,29 @@ type Step struct {
 	// preconditions shared by all actions in the step
 	preconditions []*core.Predicate
 	// effects shared by all actions in the step
-	effects []*core.Predicate
+	effects  []*core.Predicate
+	adjacent []*Step // Steps that come after this one
 }
+
 type CausalLink struct {
 	fromStep *Step
 	toStep   *Step
 	// TODO: is this enough to match the predicate in fromStep to toStep?
-	predicate *core.Predicate
+	predicate         *core.Predicate
+	effectIndex       int
+	preconditionIndex int
 }
 
-func NewPartialPlan() *PartialPlan {
-	return &PartialPlan{}
+func NewPartialPlan(initialState *state.State, positiveGoals []*core.Predicate, negativeGoals []*core.Predicate) *PartialPlan {
+	plan := &PartialPlan{
+		initialState:  initialState,
+		positiveGoals: positiveGoals,
+		negativeGoals: negativeGoals,
+		steps:         make([]*Step, 0),
+		causalLinks:   make([]*CausalLink, 0),
+		openWork:      make([]interface{}, 0),
+	}
+	// all goals are open work
+
+	return plan
 }

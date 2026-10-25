@@ -84,9 +84,45 @@ func holds(t *testing.T, kb *knowledgebase.KnowledgeBase, text string) bool {
 	return kb.Exists(mustPredicate(t, kb, text), core.NewQueryContext(), core.NewSearchHistory())
 }
 
+func mustGetAction(t *testing.T, set *actions.ActionSet, p *core.Predicate) *actions.Action {
+	t.Helper()
+	act, err := set.GetAction(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return act
+}
+
+func mustGetActionsByPositiveEffect(t *testing.T, set *actions.ActionSet, p *core.Predicate) []*actions.Action {
+	t.Helper()
+	got, err := set.GetActionsByPositiveEffect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func mustGetActionsByNegativeEffect(t *testing.T, set *actions.ActionSet, p *core.Predicate) []*actions.Action {
+	t.Helper()
+	got, err := set.GetActionsByNegativeEffect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func mustApplicable(t *testing.T, act *actions.Action, kb *knowledgebase.KnowledgeBase) bool {
+	t.Helper()
+	ok, err := act.IsApplicable(kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
 func TestMoveActionPreconditionsAndEffects(t *testing.T) {
 	kb, set := loadDomain(t, moveDomain)
-	act := set.GetAction(mustPredicate(t, kb, "move(X, From, To)?"))
+	act := mustGetAction(t, set, mustPredicate(t, kb, "move(X, From, To)?"))
 	if act == nil {
 		t.Fatal("move action was not added")
 	}
@@ -109,12 +145,12 @@ func TestMoveActionPreconditionsAndEffects(t *testing.T) {
 
 func TestGetActionUnifiesMove(t *testing.T) {
 	kb, set := loadDomain(t, moveDomain)
-	if set.GetAction(mustPredicate(t, kb, "at(ball, kitchen)?")) != nil {
+	if mustGetAction(t, set, mustPredicate(t, kb, "at(ball, kitchen)?")) != nil {
 		t.Error("at/2 matched the move action")
 	}
 
-	toHall := set.GetAction(mustPredicate(t, kb, "move(ball, kitchen, hall)?"))
-	toGarden := set.GetAction(mustPredicate(t, kb, "move(ball, kitchen, garden)?"))
+	toHall := mustGetAction(t, set, mustPredicate(t, kb, "move(ball, kitchen, hall)?"))
+	toGarden := mustGetAction(t, set, mustPredicate(t, kb, "move(ball, kitchen, garden)?"))
 	if toHall == nil || toGarden == nil {
 		t.Fatal("expected both ground moves")
 	}
@@ -141,14 +177,14 @@ func TestGetActionUnifiesMove(t *testing.T) {
 func TestMoveIndexedByAtEffects(t *testing.T) {
 	kb, set := loadDomain(t, moveDomain)
 	holding := &core.Predicate{Definition: &core.PredicateDefinition{Functor: "holding"}}
-	if got := set.GetActionsByPositiveEffect(holding); len(got) != 0 {
+	if got := mustGetActionsByPositiveEffect(t, set, holding); len(got) != 0 {
 		t.Errorf("holding matched %d actions", len(got))
 	}
-	if got := set.GetActionsByNegativeEffect(holding); len(got) != 0 {
+	if got := mustGetActionsByNegativeEffect(t, set, holding); len(got) != 0 {
 		t.Errorf("holding matched %d delete actions", len(got))
 	}
 
-	added := set.GetActionsByPositiveEffect(mustPredicate(t, kb, "at(ball, hall)?"))
+	added := mustGetActionsByPositiveEffect(t, set, mustPredicate(t, kb, "at(ball, hall)?"))
 	if len(added) != 1 {
 		t.Fatalf("positive at/2 matches: %d", len(added))
 	}
@@ -162,7 +198,7 @@ func TestMoveIndexedByAtEffects(t *testing.T) {
 		t.Errorf("delete effect: %s", added[0].DeleteEffects[0])
 	}
 
-	deleted := set.GetActionsByNegativeEffect(mustPredicate(t, kb, "at(box, hall)?"))
+	deleted := mustGetActionsByNegativeEffect(t, set, mustPredicate(t, kb, "at(box, hall)?"))
 	if len(deleted) != 1 {
 		t.Fatalf("negative at/2 matches: %d", len(deleted))
 	}
@@ -181,8 +217,12 @@ func TestApplicableMoves(t *testing.T) {
 	kb, set := loadDomain(t, moveDomain)
 
 	got := map[string]*actions.Action{}
-	for act := range set.ApplicableActions(kb) {
+	ctx := core.NewQueryContext()
+	for act := range set.ApplicableActions(kb, ctx) {
 		got[act.Signature.String()] = act
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatal(err)
 	}
 	ball := got["move(ball, kitchen, To)"]
 	box := got["move(box, hall, To)"]
@@ -199,18 +239,18 @@ func TestApplicableMoves(t *testing.T) {
 		t.Errorf("ball add effect should stay open: %s", ball.AddEffects[0])
 	}
 
-	if !set.GetAction(mustPredicate(t, kb, "move(ball, kitchen, hall)?")).IsApplicable(kb) {
+	if !mustApplicable(t, mustGetAction(t, set, mustPredicate(t, kb, "move(ball, kitchen, hall)?")), kb) {
 		t.Error("ball can move from the kitchen")
 	}
-	if set.GetAction(mustPredicate(t, kb, "move(ball, hall, kitchen)?")).IsApplicable(kb) {
+	if mustApplicable(t, mustGetAction(t, set, mustPredicate(t, kb, "move(ball, hall, kitchen)?")), kb) {
 		t.Error("ball is not in the hall")
 	}
 }
 
 func TestApplyMoveUpdatesAt(t *testing.T) {
 	kb, set := loadDomain(t, moveDomain)
-	move := set.GetAction(mustPredicate(t, kb, "move(ball, kitchen, hall)?"))
-	if move == nil || !move.IsApplicable(kb) {
+	move := mustGetAction(t, set, mustPredicate(t, kb, "move(ball, kitchen, hall)?"))
+	if move == nil || !mustApplicable(t, move, kb) {
 		t.Fatal("move(ball, kitchen, hall) should be applicable")
 	}
 	move.ApplyTo(kb.State)
@@ -227,10 +267,10 @@ func TestApplyMoveUpdatesAt(t *testing.T) {
 	if !holds(t, kb, "at(box, hall)?") {
 		t.Error("box should still be in the hall")
 	}
-	if set.GetAction(mustPredicate(t, kb, "move(ball, kitchen, hall)?")).IsApplicable(kb) {
+	if mustApplicable(t, mustGetAction(t, set, mustPredicate(t, kb, "move(ball, kitchen, hall)?")), kb) {
 		t.Error("ball can no longer move from the kitchen")
 	}
-	if !set.GetAction(mustPredicate(t, kb, "move(ball, hall, kitchen)?")).IsApplicable(kb) {
+	if !mustApplicable(t, mustGetAction(t, set, mustPredicate(t, kb, "move(ball, hall, kitchen)?")), kb) {
 		t.Error("ball can move back from the hall")
 	}
 }

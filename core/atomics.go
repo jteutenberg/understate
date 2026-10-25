@@ -41,6 +41,6 @@ func (a *Atomic) Unify(b Unifiable) error {
 	return fmt.Errorf("atomic %v does not unify with non-atomic %v", a, b)
 }
 
-func (a *Atomic) Clone() Unifiable {
-	return a
+func (a *Atomic) Clone() (Unifiable, error) {
+	return a, nil
 }

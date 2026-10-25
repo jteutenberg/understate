@@ -168,9 +168,16 @@ func doParseExamples(filename string, t *testing.T) {
 				fmt.Println(" - ", p.String())
 			}
 			if len(query) == 1 {
-				if act := actionSet.GetAction(query[0]); act != nil {
+				if act, err := actionSet.GetAction(query[0]); err != nil {
+					fmt.Println(err)
+				} else if act != nil {
 					fmt.Println("Action query: ", act.Signature.String())
-					fmt.Println(" Applicable: ", act.IsApplicable(kb))
+					applicable, err := act.IsApplicable(kb)
+					if err != nil {
+						fmt.Println(err)
+					} else {
+						fmt.Println(" Applicable: ", applicable)
+					}
 				} else if query[0].Definition == pathing.ShortestPathPredicate {
 					from := query[0].GetArgument(0).(*core.Atomic)
 					to := query[0].GetArgument(1).(*core.Atomic)
@@ -189,20 +196,28 @@ func doParseExamples(filename string, t *testing.T) {
 					}
 				} else {
 					// single query
-					answers := kb.Answer(query[0], frame, core.NewQueryContext(), core.NewSearchHistory())
+					ctx := core.NewQueryContext()
+					answers := kb.Answer(query[0], frame, ctx, core.NewSearchHistory())
 					for ans := range answers {
 						fmt.Println("  -> ", ans.String())
+					}
+					if err := ctx.Err(); err != nil {
+						fmt.Println(err)
 					}
 					fmt.Println("Done.")
 				}
 			} else if len(query) > 1 {
 				// conjunction
-				answers := core.AnswerConjunction(kb, query, frame, core.NewQueryContext(), core.NewSearchHistory())
+				ctx := core.NewQueryContext()
+				answers := core.AnswerConjunction(kb, query, frame, ctx, core.NewSearchHistory())
 				for ans := range answers {
 					fmt.Println("  ->")
 					for _, p := range ans {
 						fmt.Println("    ", p.String())
 					}
+				}
+				if err := ctx.Err(); err != nil {
+					fmt.Println(err)
 				}
 			}
 		}
@@ -212,13 +227,22 @@ func doParseExamples(filename string, t *testing.T) {
 		}
 		if command != nil {
 			fmt.Println("Command: ", command.String())
-			act := actionSet.GetAction(command)
+			act, err := actionSet.GetAction(command)
+			if err != nil {
+				fmt.Println(err)
+				continue
+			}
 			if act == nil {
 				fmt.Println("Action not found")
 				continue
 			}
 			fmt.Println("Action: ", act.Signature.String())
-			if act.IsApplicable(kb) {
+			applicable, err := act.IsApplicable(kb)
+			if err != nil {
+				fmt.Println(err)
+				continue
+			}
+			if applicable {
 				fmt.Println("Action is applicable")
 			} else {
 				fmt.Println("Action is not applicable")

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var Terminate = &Predicate{Definition: &PredicateDefinition{Functor: "Terminate"}}
@@ -23,7 +24,7 @@ type PredicateDefinition struct {
 type Unifiable interface {
 	CanUnify(other Unifiable) bool
 	Unify(other Unifiable) error
-	Clone() Unifiable
+	Clone() (Unifiable, error)
 }
 
 type VariableReference struct {
@@ -44,11 +45,15 @@ type Frame struct {
 type QueryContext interface {
 	Done() <-chan struct{}
 	Cancel()
+	Fail(error)
+	Err() error
 }
 
 type qContext struct {
 	done      chan struct{}
+	mu        sync.Mutex
 	cancelled bool
+	err       error
 }
 
 type Answerer interface {
@@ -70,9 +75,9 @@ func NewFrame() *Frame {
 }
 
 // Clone a frame, including all predicates and atomics bound to variables
-func (frame *Frame) Clone() *Frame {
+func (frame *Frame) Clone() (*Frame, error) {
 	if frame == nil {
-		return NewFrame()
+		return NewFrame(), nil
 	}
 	newSharedVars := make(map[string]*VariableReference)
 	for label, varRef := range frame.Vars {
@@ -83,17 +88,29 @@ func (frame *Frame) Clone() *Frame {
 		}
 		if vr.Ref != nil {
 			if p, ok := vr.Ref.(*Predicate); ok {
+				cloned, err := p.CloneInFrame(frame)
+				if err != nil {
+					return nil, err
+				}
 				newSharedVars[label] = &VariableReference{
 					Label: label,
-					Ref:   p.CloneInFrame(frame),
+					Ref:   cloned,
 				}
 			} else {
 				// clone the variable bound to a non-predicate
-				newSharedVars[label] = vr.Clone().(*VariableReference)
+				cloned, err := vr.Clone()
+				if err != nil {
+					return nil, err
+				}
+				newSharedVars[label] = cloned.(*VariableReference)
 			}
 		} else {
 			// clone the unbound variable
-			newSharedVars[label] = vr.Clone().(*VariableReference)
+			cloned, err := vr.Clone()
+			if err != nil {
+				return nil, err
+			}
+			newSharedVars[label] = cloned.(*VariableReference)
 			if vr != varRef {
 				newSharedVars[varRef.Label] = newSharedVars[label]
 			}
@@ -105,7 +122,7 @@ func (frame *Frame) Clone() *Frame {
 	return &Frame{
 		Vars:   newSharedVars,
 		nextID: frame.nextID,
-	}
+	}, nil
 }
 
 func NewQueryContext() QueryContext {
@@ -120,10 +137,25 @@ func (ctx *qContext) Done() <-chan struct{} {
 }
 
 func (ctx *qContext) Cancel() {
+	ctx.Fail(nil)
+}
+
+func (ctx *qContext) Fail(err error) {
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	if ctx.err == nil && err != nil {
+		ctx.err = err
+	}
 	if !ctx.cancelled {
 		ctx.cancelled = true
 		close(ctx.done)
 	}
+}
+
+func (ctx *qContext) Err() error {
+	ctx.mu.Lock()
+	defer ctx.mu.Unlock()
+	return ctx.err
 }
 
 // Create a new Predicate, constructing VariableReferences and updating the frame as required
@@ -318,17 +350,21 @@ func (r *VariableReference) CanUnify(other Unifiable) bool {
 	return vr.Ref.CanUnify(other)
 }
 
-func (r *VariableReference) Clone() Unifiable {
+func (r *VariableReference) Clone() (Unifiable, error) {
 	if r.Ref == nil {
 		return &VariableReference{
 			Label: r.Label,
 			Ref:   nil,
-		}
+		}, nil
+	}
+	cloned, err := r.Ref.Clone()
+	if err != nil {
+		return nil, err
 	}
 	return &VariableReference{
 		Label: r.Label,
-		Ref:   r.Ref.Clone(),
-	}
+		Ref:   cloned,
+	}, nil
 }
 
 func (a *Predicate) Unify(other Unifiable) error {
@@ -392,7 +428,7 @@ func (a *Predicate) CanUnify(other Unifiable) bool {
 	return true
 }
 
-func (a *Predicate) CloneInFrame(frame *Frame) *Predicate {
+func (a *Predicate) CloneInFrame(frame *Frame) (*Predicate, error) {
 	p := &Predicate{
 		Definition: a.Definition,
 		VarRefs:    make([]*VariableReference, len(a.VarRefs)),
@@ -402,7 +438,11 @@ func (a *Predicate) CloneInFrame(frame *Frame) *Predicate {
 		d := varRef.Dereference()
 		if p2, ok := d.Ref.(*Predicate); ok {
 			// find the variable references for this predicate too
-			p2 = p2.CloneInFrame(frame)
+			var err error
+			p2, err = p2.CloneInFrame(frame)
+			if err != nil {
+				return nil, err
+			}
 			// and make a new reference to it, not shared.
 			p.VarRefs[i] = &VariableReference{
 				Label: varRef.Label,
@@ -412,21 +452,24 @@ func (a *Predicate) CloneInFrame(frame *Frame) *Predicate {
 		}
 		if d.Ref != nil {
 			// not a predicate. So probably an atomic.
+			cloned, err := d.Ref.Clone()
+			if err != nil {
+				return nil, err
+			}
 			p.VarRefs[i] = &VariableReference{
 				Label: varRef.Label,
-				Ref:   d.Ref.Clone(),
+				Ref:   cloned,
 			}
 		} else if vr, ok := frame.Vars[varRef.Label]; ok {
 			p.VarRefs[i] = vr
 		} else {
-			fmt.Println(frame.Vars, "missing", varRef.Label, "at index", i)
-			panic("variable reference not found in frame " + varRef.Label + " " + varRef.String())
+			return nil, fmt.Errorf("variable reference not found in frame %s %s", varRef.Label, varRef.String())
 		}
 	}
-	return p
+	return p, nil
 }
 
-func (a *Predicate) Clone() Unifiable {
+func (a *Predicate) Clone() (Unifiable, error) {
 	p := &Predicate{
 		Definition: a.Definition,
 		VarRefs:    make([]*VariableReference, len(a.VarRefs)),
@@ -452,7 +495,11 @@ func (a *Predicate) Clone() Unifiable {
 					Ref:   nil,
 				}
 				if v.Ref != nil {
-					vr.Ref = v.Ref.Clone()
+					cloned, err := v.Ref.Clone()
+					if err != nil {
+						return nil, err
+					}
+					vr.Ref = cloned
 				}
 				newVars[v.Label] = vr
 			}
@@ -465,9 +512,13 @@ func (a *Predicate) Clone() Unifiable {
 	}
 	// clone the predicates
 	for i, vr := range needPredicates {
-		vr.Ref = origPredicates[i].CloneInFrame(frame)
+		cloned, err := origPredicates[i].CloneInFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		vr.Ref = cloned
 	}
-	return p
+	return p, nil
 }
 
 func AnswerConjunction(answerer Answerer, queries []*Predicate, frame *Frame, ctx QueryContext, history *SearchHistory) <-chan []*Predicate {
@@ -511,12 +562,22 @@ func AnswerConjunction(answerer Answerer, queries []*Predicate, frame *Frame, ct
 	}
 	answers := make(chan []*Predicate, 2)
 	go func() {
+		defer close(answers)
 		stack := make([]<-chan *Predicate, 0, len(queries))
 		frameStack := make([]*Frame, 0, len(queries))
 		partialAnswers := make([][]*Predicate, 0, len(queries))
-		fr := frame.Clone()
+		fr, err := frame.Clone()
+		if err != nil {
+			ctx.Fail(err)
+			return
+		}
+		q0, err := queries[0].CloneInFrame(fr)
+		if err != nil {
+			ctx.Fail(err)
+			return
+		}
 		frameStack = append(frameStack, fr)
-		partialAnswers = append(partialAnswers, []*Predicate{queries[0].CloneInFrame(fr)})
+		partialAnswers = append(partialAnswers, []*Predicate{q0})
 		stack = append(stack, answerer.Answer(partialAnswers[0][0], frameStack[0], ctx, history))
 		for {
 			select {
@@ -533,7 +594,6 @@ func AnswerConjunction(answerer Answerer, queries []*Predicate, frame *Frame, ct
 				frameStack = frameStack[:len(frameStack)-1]
 				if len(stack) == 0 {
 					// we're done
-					close(answers)
 					return
 				}
 				// backtrack to the previous query
@@ -546,10 +606,19 @@ func AnswerConjunction(answerer Answerer, queries []*Predicate, frame *Frame, ct
 			if !partialAnswers[len(stack)-1][len(stack)-1].CanUnify(ans) {
 				continue
 			}
-			nextFrame := frameStack[len(stack)-1].Clone()
+			nextFrame, err := frameStack[len(stack)-1].Clone()
+			if err != nil {
+				ctx.Fail(err)
+				return
+			}
 			nextPartialAnswer := make([]*Predicate, len(stack)+1)
 			for i, p := range partialAnswers[len(stack)-1] {
-				nextPartialAnswer[i] = p.CloneInFrame(nextFrame)
+				cloned, err := p.CloneInFrame(nextFrame)
+				if err != nil {
+					ctx.Fail(err)
+					return
+				}
+				nextPartialAnswer[i] = cloned
 			}
 			// unify with the latest result and store
 			nextPartialAnswer[len(stack)-1].Unify(ans)
@@ -558,7 +627,12 @@ func AnswerConjunction(answerer Answerer, queries []*Predicate, frame *Frame, ct
 			} else {
 				// recurse
 				// add the last query to the partial answer
-				nextPartialAnswer[len(stack)] = queries[len(stack)].CloneInFrame(nextFrame)
+				cloned, err := queries[len(stack)].CloneInFrame(nextFrame)
+				if err != nil {
+					ctx.Fail(err)
+					return
+				}
+				nextPartialAnswer[len(stack)] = cloned
 				partialAnswers = append(partialAnswers, nextPartialAnswer)
 				frameStack = append(frameStack, nextFrame)
 				stack = append(stack, answerer.Answer(nextPartialAnswer[len(stack)], nextFrame, ctx, history))

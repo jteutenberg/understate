@@ -22,3 +22,11 @@ func (ctx *SearchContext) Done() <-chan struct{} {
 func (ctx *SearchContext) Cancel() {
 	ctx.subContext.Cancel()
 }
+
+func (ctx *SearchContext) Fail(err error) {
+	ctx.subContext.Fail(err)
+}
+
+func (ctx *SearchContext) Err() error {
+	return ctx.subContext.Err()
+}

@@ -68,7 +68,10 @@ func (kb *KnowledgeBase) Process(input io.ParseResult) (query []*core.Predicate,
 		if len(ps[0]) != 1 {
 			return nil, nil, nil, nil, fmt.Errorf("Error. LHS of rule must have only one predicate.")
 		}
-		rule := rules.NewRule(ps[0][0], ps[1], frame)
+		rule, err := rules.NewRule(ps[0][0], ps[1], frame)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
 		// add the rule to the knowledge base's tule machine
 		for _, answerer := range kb.answerers {
 			if ruler, ok := answerer.(*rules.RuleMachine); ok {

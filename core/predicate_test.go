@@ -1,10 +1,36 @@
 package core
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jteutenberg/bitset-go"
 )
+
+func TestQueryContextFail(t *testing.T) {
+	ctx := NewQueryContext()
+	if ctx.Err() != nil {
+		t.Fatalf("fresh context has err %v", ctx.Err())
+	}
+	first := errors.New("boom")
+	ctx.Fail(first)
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("expected Done after Fail")
+	}
+	if ctx.Err() != first {
+		t.Fatalf("err: %v", ctx.Err())
+	}
+	ctx.Fail(errors.New("other"))
+	if ctx.Err() != first {
+		t.Fatalf("first err should stick: %v", ctx.Err())
+	}
+	ctx.Cancel()
+	if ctx.Err() != first {
+		t.Fatalf("Cancel should not clear err: %v", ctx.Err())
+	}
+}
 
 func TestSimpleUnify(t *testing.T) {
 	cow := Atomic{Index: 1, Value: "cow"}
@@ -67,7 +93,11 @@ func TestCloneVars(t *testing.T) {
 		},
 	}
 	pred.VarRefs[1].Ref = pred.VarRefs[0]
-	cloned := pred.Clone().(*Predicate)
+	clonedU, err := pred.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := clonedU.(*Predicate)
 	if cloned.VarRefs[1].Dereference() != cloned.VarRefs[0].Dereference() {
 		t.Errorf("cloning did not preserve shared variable")
 	}
@@ -93,7 +123,11 @@ func TestCloneAtomic(t *testing.T) {
 		},
 	}
 	pred.VarRefs[1].Ref = pred.VarRefs[0]
-	cloned := pred.Clone().(*Predicate)
+	clonedU, err := pred.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned := clonedU.(*Predicate)
 	if cloned.VarRefs[1].Dereference() != cloned.VarRefs[0].Dereference() {
 		t.Errorf("cloning did not preserve structure")
 	}

@@ -118,7 +118,7 @@ func (kb *KnowledgeBase) SetTrue(p *core.Predicate) {
 func (kb *KnowledgeBase) Exists(p *core.Predicate, ctx core.QueryContext, history *core.SearchHistory) bool {
 	answer := kb.Answer(p, core.NewFrame(), ctx, history)
 	ans := <-answer
-	if ans == nil || ans == core.Terminate {
+	if ctx.Err() != nil || ans == nil || ans == core.Terminate {
 		return false
 	}
 	return true
@@ -162,17 +162,25 @@ func (kb *KnowledgeBase) Answer(p *core.Predicate, frame *core.Frame, ctx core.Q
 				answers <- core.Terminate
 				close(answers)
 				return
-			} else {
-				answers <- p
+			}
+			if ctx.Err() != nil {
 				close(answers)
 				return
 			}
+			answers <- p
+			close(answers)
+			return
 		}
 		if p.Definition == Eq {
 			a := p.VarRefs[0]
 			b := p.VarRefs[1]
 			if a.CanUnify(b) {
-				cp := p.CloneInFrame(frame)
+				cp, err := p.CloneInFrame(frame)
+				if err != nil {
+					ctx.Fail(err)
+					close(answers)
+					return
+				}
 				cp.VarRefs[0].Unify(cp.VarRefs[1])
 				answers <- cp
 				// nothing else should do stuff with Eq predicates
