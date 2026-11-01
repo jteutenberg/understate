@@ -57,7 +57,7 @@ func (kb *KnowledgeBase) Process(input io.ParseResult) (query []*core.Predicate,
 		if sps, err := kb.ParsePredicates(s, frame); err == nil {
 			ps[i] = sps
 		} else {
-			return nil, nil, nil, nil, fmt.Errorf("Error. Unable to parse predicates: %v", err)
+			return nil, nil, nil, nil, fmt.Errorf("Error. Unable to parse predicate: %v %v", err, s)
 		}
 	}
 	// check for a rule (definition)
