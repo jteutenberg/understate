@@ -428,6 +428,35 @@ func (a *Predicate) CanUnify(other Unifiable) bool {
 	return true
 }
 
+// Equals checks if two predicates are the same, including ground atomic arguments.
+func (a *Predicate) Equals(other *Predicate) bool {
+	if a.Definition.Functor != other.Definition.Functor || len(a.VarRefs) != len(other.VarRefs) {
+		return false
+	}
+	for i, argA := range a.VarRefs {
+		va := argA.Dereference()
+		vb := other.VarRefs[i].Dereference()
+		// if either is atomic, both must be atomic
+		if (va.Ref == nil) != (vb.Ref == nil) {
+			return false
+		}
+		if va.Ref != nil {
+			a, ok := va.Ref.(*Atomic)
+			if !ok {
+				return false
+			}
+			b, ok := vb.Ref.(*Atomic)
+			if !ok {
+				return false
+			}
+			if !a.CanUnify(b) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (a *Predicate) CloneInFrame(frame *Frame) (*Predicate, error) {
 	p := &Predicate{
 		Definition: a.Definition,

@@ -1,6 +1,9 @@
 package planning
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/jteutenberg/understate/actions"
 	"github.com/jteutenberg/understate/core"
 	"github.com/jteutenberg/understate/state"
@@ -20,7 +23,7 @@ type ThreatenedLink struct {
 }
 
 type PartialPlan struct {
-	initialState  *state.State
+	initialState  state.State
 	positiveGoals []*core.Predicate
 	negativeGoals []*core.Predicate
 	frame         *core.Frame
@@ -36,16 +39,13 @@ type PartialPlan struct {
 	openPreconditions []*OpenPredicate
 	openThreats       []*ThreatenedLink
 
-	// it also has a list of open work, but also completed work giving the decisions made
-	// completed work will had an "undo" option. Depending on what was done it could be
-	// 1. An ordering between two steps; the causal link that unthreatens
-	// 2. A reduction of a disjuntive set; and the set it used to be
-	// 3. A predicate and its step; the new causal link that fulfills it
+	adjacency [][]bool
 }
 
 // Step is an abstract action with preconditions and effects that are the
 // intersection of a (disjunctive) set of actions
 type Step struct {
+	id      int
 	actions []*actions.Action
 	// preconditions shared by all actions in the step
 	positivePreconditions []*core.Predicate
@@ -53,7 +53,6 @@ type Step struct {
 	// effects shared by all actions in the step
 	positiveEffects []*core.Predicate
 	negativeEffects []*core.Predicate
-	adjacent        []*Step // Steps that come after this one
 }
 
 type CausalLink struct {
@@ -66,16 +65,7 @@ type CausalLink struct {
 	preconditionIndex int
 }
 
-func (step *Step) IsAdjacent(other *Step) bool {
-	for _, adjacent := range step.adjacent {
-		if adjacent == other {
-			return true
-		}
-	}
-	return false
-}
-
-func NewPartialPlan(initialState *state.State, positiveGoals []*core.Predicate, negativeGoals []*core.Predicate) *PartialPlan {
+func NewPartialPlan(initialState state.State, positiveGoals []*core.Predicate, negativeGoals []*core.Predicate) *PartialPlan {
 	plan := &PartialPlan{
 		initialState:      initialState,
 		positiveGoals:     positiveGoals,
@@ -84,6 +74,7 @@ func NewPartialPlan(initialState *state.State, positiveGoals []*core.Predicate, 
 		causalLinks:       make([]*CausalLink, 0),
 		openPreconditions: make([]*OpenPredicate, 0),
 		openThreats:       make([]*ThreatenedLink, 0),
+		adjacency:         make([][]bool, 0),
 	}
 
 	// add a goal step with no actions, and the goals as preconditions
@@ -93,7 +84,6 @@ func NewPartialPlan(initialState *state.State, positiveGoals []*core.Predicate, 
 		negativePreconditions: make([]*core.Predicate, 0),
 		positiveEffects:       make([]*core.Predicate, 0),
 		negativeEffects:       make([]*core.Predicate, 0),
-		adjacent:              make([]*Step, 0),
 	}
 	for _, goal := range positiveGoals {
 		goalStep.positivePreconditions = append(goalStep.positivePreconditions, goal)
@@ -101,124 +91,98 @@ func NewPartialPlan(initialState *state.State, positiveGoals []*core.Predicate, 
 	for _, goal := range negativeGoals {
 		goalStep.negativePreconditions = append(goalStep.negativePreconditions, goal)
 	}
-	plan.steps = append(plan.steps, goalStep)
+	plan.AddStep(goalStep)
 
 	// all goals are open work
 	for _, goal := range positiveGoals {
-		plan.openPreconditions = append(plan.openPreconditions, &OpenPredicate{predicate: goal, negative: false})
+		plan.openPreconditions = append(plan.openPreconditions, &OpenPredicate{predicate: goal, negative: false, step: goalStep})
 	}
 	for _, goal := range negativeGoals {
-		plan.openPreconditions = append(plan.openPreconditions, &OpenPredicate{predicate: goal, negative: true})
+		plan.openPreconditions = append(plan.openPreconditions, &OpenPredicate{predicate: goal, negative: true, step: goalStep})
 	}
 	return plan
 }
 
-func (plan *PartialPlan) AddCausalLink(fromStep *Step, toStep *Step, predicate *core.Predicate, isNegative bool) {
-	causalLink := &CausalLink{
-		fromStep:          fromStep,
-		toStep:            toStep,
-		predicate:         predicate,
-		effectIndex:       0,
-		isNegative:        isNegative,
-		preconditionIndex: 0,
-	}
-
-	// find the precondition index in toStep
-	preconditions := toStep.positivePreconditions
-	if isNegative {
-		preconditions = toStep.negativePreconditions
-	}
-	for i, pre := range preconditions {
-		if pre.CanUnify(predicate) {
-			causalLink.preconditionIndex = i
+func (plan *PartialPlan) AddStep(step *Step) {
+	// find a nil slot in the steps list
+	found := false
+	for i, s := range plan.steps {
+		if s == nil {
+			found = true
+			plan.steps[i] = step
+			step.id = i
 			break
 		}
 	}
-	// find the effect index in fromStep
-	effects := fromStep.positiveEffects
-	if isNegative {
-		effects = fromStep.negativeEffects
+	if !found {
+		plan.steps = append(plan.steps, step)
+		step.id = len(plan.steps) - 1
+		for i := range plan.adjacency {
+			plan.adjacency[i] = append(plan.adjacency[i], false)
+		}
+		plan.adjacency = append(plan.adjacency, make([]bool, len(plan.steps)))
 	}
-	for i, effect := range effects {
-		if effect.CanUnify(predicate) {
-			causalLink.effectIndex = i
-			break
-		}
+}
+
+func (plan *PartialPlan) IsAdjacent(step *Step, other *Step) bool {
+	return plan.adjacency[step.id][other.id]
+}
+
+func (plan *PartialPlan) SetAdjacent(step *Step, other *Step) {
+	// total ordering forward
+	for i, adj := range plan.adjacency[step.id] {
+		plan.adjacency[step.id][i] = adj || plan.adjacency[other.id][i]
 	}
-
-	plan.causalLinks = append(plan.causalLinks, causalLink)
-
-	// this causal link may be threatened by effects of steps possibly prior to toStep
-	for _, step := range plan.steps {
-		if toStep.IsAdjacent(step) {
-			continue
-		}
-		effects := step.positiveEffects
-		if isNegative {
-			effects = step.negativeEffects
-		}
-		for i, effect := range effects {
-			if effect.CanUnify(predicate) {
-				plan.openThreats = append(plan.openThreats, &ThreatenedLink{causalLink: causalLink, threatStep: step, threatIndex: i})
-			}
+	plan.adjacency[step.id][other.id] = true
+	// total ordering backward
+	for _, stepAdj := range plan.adjacency {
+		if stepAdj[step.id] { // this is before step
+			stepAdj[other.id] = true // so this is now before other
 		}
 	}
 }
 
-func (plan *PartialPlan) AddCausalLinkFromInitialState(toStep *Step, predicate *core.Predicate, isNegative bool) {
-	causalLink := &CausalLink{
-		fromStep:          nil,
-		toStep:            toStep,
-		predicate:         predicate,
-		effectIndex:       0,
-		isNegative:        isNegative,
-		preconditionIndex: 0,
+// RemoveOpenPrecondition removes an open precondition from the plan if it is fulfilled by the
+// given causal link. This link may or may not be in the plan.
+func (plan *PartialPlan) RemoveOpenPrecondition(link *CausalLink) *OpenPredicate {
+	for i, openPredicate := range plan.openPreconditions {
+		if link.toStep == openPredicate.step && openPredicate.negative == link.isNegative && link.predicate.CanUnify(openPredicate.predicate) {
+			plan.openPreconditions = append(plan.openPreconditions[:i], plan.openPreconditions[i+1:]...)
+			return openPredicate
+		}
 	}
-	plan.causalLinks = append(plan.causalLinks, causalLink)
+	return nil
 }
 
-func (plan *PartialPlan) AddStepForPrecondition(actions []*actions.Action, p *OpenPredicate) {
-	// find all shared preconditions of the actions
-	sharedPreconditions := make([]*core.Predicate, 0)
-	// initial set is the preconditions of the first action
-	for _, pre := range actions[0].PositivePreconditions {
-		sharedPreconditions = append(sharedPreconditions, pre)
+func (step *Step) String() string {
+	sb := strings.Builder{}
+	sb.WriteString("Step: ")
+	sb.WriteString(strconv.Itoa(step.id))
+	sb.WriteString(" [")
+	for _, action := range step.actions {
+		sb.WriteString(action.Signature.String())
+		sb.WriteString(", ")
 	}
-	// create a new step with the actions and the shared preconditions
-	step := &Step{
-		actions:               actions,
-		positivePreconditions: sharedPreconditions,
-		negativePreconditions: make([]*core.Predicate, 0),
-		positiveEffects:       make([]*core.Predicate, 0),
-		negativeEffects:       make([]*core.Predicate, 0),
-		adjacent:              make([]*Step, 0),
+	sb.WriteString("] \n Preconditions: \n  ")
+	for _, pre := range step.positivePreconditions {
+		sb.WriteString(pre.String())
+		sb.WriteString("\n  ")
 	}
-
-	// this step comes before the step of p and all its adjacent steps
-	step.adjacent = append(step.adjacent, p.step)
-	for _, adjacent := range p.step.adjacent {
-		step.adjacent = append(step.adjacent, adjacent)
+	for _, pre := range step.negativePreconditions {
+		sb.WriteString("  not ")
+		sb.WriteString(pre.String())
+		sb.WriteString("\n  ")
 	}
-
-	plan.steps = append(plan.steps, step)
-	plan.AddCausalLink(step, p.step, p.predicate, p.negative)
-
-	// now add new open work
-
-	// for all shared effects of the new step, causal links to or form any existing step
-	// not in its adjacency list might be threatened
-	for _, link := range plan.causalLinks {
-		if link.fromStep == step || link.toStep.IsAdjacent(p.step) {
-			continue
-		}
-		plan.openThreats = append(plan.openThreats, &ThreatenedLink{causalLink: link, threatStep: link.toStep, threatIndex: link.effectIndex})
+	sb.WriteString("] \n Effects: \n  ")
+	for _, effect := range step.positiveEffects {
+		sb.WriteString("  add ")
+		sb.WriteString(effect.String())
+		sb.WriteString("\n  ")
 	}
-
-	// its shared preconditions are now open work
-	for _, pre := range sharedPreconditions {
-		plan.openPreconditions = append(plan.openPreconditions, &OpenPredicate{predicate: pre, negative: p.negative, step: step})
+	for _, effect := range step.negativeEffects {
+		sb.WriteString("  del ")
+		sb.WriteString(effect.String())
+		sb.WriteString("\n  ")
 	}
-
-	// if it is more than one action and has more than one non-shared precondition or effect,
-	// then picking an action is open work
+	return sb.String()
 }
